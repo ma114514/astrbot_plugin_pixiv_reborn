@@ -98,6 +98,18 @@ class PixivConfig:
         self.filter_r18g_only = self.config.get("filter_r18g_only", False)
         self.ai_filter_mode = self.config.get("ai_filter_mode", "显示 AI 作品")
         self.ai_detection_mode = self.config.get("ai_detection_mode", "field_or_tag")
+        keywords = self.config.get("excluded_keywords", [])
+        self.excluded_keywords = (
+            tuple(
+                dict.fromkeys(
+                    keyword.strip().casefold()
+                    for keyword in keywords
+                    if isinstance(keyword, str) and keyword.strip()
+                )
+            )
+            if isinstance(keywords, list)
+            else ()
+        )
         self.min_bookmarks = self.config.get("min_bookmarks", 0)
         self.min_views = self.config.get("min_views", 0)
         self.min_likes = self.config.get("min_likes", 0)
@@ -110,21 +122,9 @@ class PixivConfig:
         raw_send_method = (
             str(self.config.get("image_send_method", "") or "").strip().lower()
         )
-        legacy_is_fromfilesystem = self.config.get("is_fromfilesystem", None)
-        if raw_send_method in {"url", "file", "byte"}:
-            self.image_send_method = raw_send_method
-        elif legacy_is_fromfilesystem is not None:
-            # 兼容旧配置：is_fromfilesystem=True -> file, False -> byte
-            self.image_send_method = (
-                "file" if bool(legacy_is_fromfilesystem) else "byte"
-            )
-            logger.info(
-                "Pixiv 插件：检测到旧配置 is_fromfilesystem=%s，已兼容映射为 image_send_method=%s",
-                legacy_is_fromfilesystem,
-                self.image_send_method,
-            )
-        else:
-            self.image_send_method = "url"
+        self.image_send_method = (
+            raw_send_method if raw_send_method in {"url", "file", "byte"} else "url"
+        )
         self.image_quality = self.config.get("image_quality", "medium")
         # 本地 PIL 压缩：仅在 image_send_method 为 file/byte 时生效
         self.pil_compress_quality = self.config.get("pil_compress_quality", 100)
@@ -138,53 +138,13 @@ class PixivConfig:
         self.subscription_check_interval_minutes = self.config.get(
             "subscription_check_interval_minutes", 30
         )
-        self.random_search_min_interval = self.config.get(
-            "random_search_min_interval", 60
-        )
-        self.random_search_max_interval = self.config.get(
-            "random_search_max_interval", 120
-        )
-        self.random_sent_illust_retention_days = self.config.get(
-            "random_sent_illust_retention_days", 7
-        )
-        self.fanbox_sessid = self.config.get("fanbox_sessid", "").strip()
-        self.fanbox_cf_clearance = self.config.get("fanbox_cf_clearance", "").strip()
-        self.fanbox_user_agent = self.config.get("fanbox_user_agent", "").strip()
-        self.fanbox_data_source = (
-            str(self.config.get("fanbox_data_source", "auto") or "auto").strip().lower()
-        )
-        if self.fanbox_data_source not in {"auto", "official", "nekohouse"}:
-            self.fanbox_data_source = "auto"
-        self.fanbox_api_proxy_host = self.config.get(
-            "fanbox_api_proxy_host", ""
-        ).strip()
-        # TLS 指纹伪装（curl_cffi），如 edge101；留空走默认 aiohttp
-        self.fanbox_dl_impersonate = self.config.get(
-            "fanbox_dl_impersonate", ""
-        ).strip()
-        # 批量下载策略参数（非必要不修改，见 _conf_schema.json hint）
-        self.fanbox_dl_page_limit = self._get_int("fanbox_dl_page_limit", 300)
-        self.fanbox_dl_max_429_retries = self._get_int("fanbox_dl_max_429_retries", 4)
-        self.fanbox_dl_max_cf_consecutive = self._get_int(
-            "fanbox_dl_max_cf_consecutive", 3
-        )
-        self.fanbox_dl_max_retries = self._get_int("fanbox_dl_max_retries", 5)
-        self.fanbox_dl_concurrency = self._get_int("fanbox_dl_concurrency", 4)
-        self.fanbox_dl_prefetch_queue = self._get_int("fanbox_dl_prefetch_queue", 4)
-        self.fanbox_dl_pack_size_mb = self._get_int("fanbox_dl_pack_size_mb", 100)
-        self.fanbox_dl_send_limit_mb = self._get_int("fanbox_dl_send_limit_mb", 1024)
         self.image_proxy_host = self.config.get("image_proxy_host", "i.pixiv.re")
         self.use_image_proxy = self.config.get("use_image_proxy", True)
         self.api_proxy_host = self.config.get("api_proxy_host", "").strip()
 
     def get_auth_error_message(self) -> str:
         """获取认证错误消息"""
-        return (
-            "Pixiv API 认证失败，请检查配置中的凭据信息。\n"
-            "先带脑子配置代理->[Astrbot代理配置教程](https://astrbot.app/config/astrbot-config.html#http-proxy);\n"
-            "再填入refresh_token->**Pixiv Refresh Token**: 必填，用于 API 认证。获取方法请参考 "
-            "[pixivpy3 文档](https://pypi.org/project/pixivpy3/) 或[这里](https://gist.github.com/karakoo/5e7e0b1f3cc74cbcb7fce1c778d3709e)。"
-        )
+        return "Pixiv 认证失败，请检查代理和 Refresh Token 后重试。"
 
     def get_config_info(self) -> str:
         """获取配置信息字符串"""
@@ -208,11 +168,7 @@ class PixivConfig:
             f"subscription_enabled={self.subscription_enabled}, "
             f"subscription_force_forward={self.subscription_force_forward}, "
             f"subscription_max_pages={self.subscription_max_pages}, "
-            f"proxy='{effective_proxy or '未使用'}', "
-            f"fanbox_sessid={'已设置' if self.fanbox_sessid else '未设置'}, "
-            f"fanbox_cf_clearance={'已设置' if self.fanbox_cf_clearance else '未设置'}, "
-            f"fanbox_user_agent={'已设置' if self.fanbox_user_agent else '未设置'}, "
-            f"fanbox_data_source='{self.fanbox_data_source}'"
+            f"proxy={'已设置' if effective_proxy else '未设置'}"
         )
 
     def get_requests_kwargs(self) -> Dict[str, Any]:
@@ -222,10 +178,20 @@ class PixivConfig:
             kwargs["proxies"] = {"http": self.proxy, "https": self.proxy}
         return kwargs
 
-    def save_config(self):
-        """保存配置"""
-        if hasattr(self.config, "save_config"):
+    def save_option(self, key: str, value: Any) -> None:
+        """先写入宿主，成功后再让过滤和订阅逻辑使用新值。"""
+        had_key = key in self.config
+        previous = self.config.get(key)
+        self.config[key] = value
+        try:
             self.config.save_config()
+        except Exception:
+            if had_key:
+                self.config[key] = previous
+            else:
+                del self.config[key]
+            raise
+        setattr(self, key, value)
 
 
 class PixivConfigManager:
@@ -262,89 +228,9 @@ class PixivConfigManager:
             "subscription_enabled": {"type": "bool"},
             "subscription_force_forward": {"type": "bool"},
             "subscription_max_pages": {"type": "int", "min": 0, "max": 200},
-            "fanbox_data_source": {
-                "type": "enum",
-                "choices": ["auto", "official", "nekohouse"],
-            },
-            "fanbox_user_agent": {"type": "string"},
-            # 隐藏的配置项，不显示给用户但仍然可以设置
-            "refresh_token": {"type": "string", "hidden": True},
-            "pixiv_urlsearch_enabled": {"type": "bool", "hidden": True},
-            "image_proxy_host": {"type": "string", "hidden": True},
-            "use_image_proxy": {"type": "bool", "hidden": True},
-            "api_proxy_host": {"type": "string", "hidden": True},
-            "fanbox_api_proxy_host": {"type": "string", "hidden": True},
-            "fanbox_dl_impersonate": {"type": "string", "hidden": True},
             "image_send_method": {
                 "type": "enum",
                 "choices": ["url", "file", "byte"],
-            },
-            "refresh_token_interval_minutes": {
-                "type": "int",
-                "min": 0,
-                "max": 10080,
-                "hidden": True,
-            },
-            "subscription_check_interval_minutes": {
-                "type": "int",
-                "min": 5,
-                "max": 1440,
-                "hidden": True,
-            },
-            "random_search_min_interval": {"type": "int", "min": 1, "max": 1440},
-            "random_search_max_interval": {"type": "int", "min": 1, "max": 1440},
-            "proxy": {"type": "string", "hidden": True},
-            "fanbox_sessid": {"type": "string", "hidden": True},
-            "fanbox_cf_clearance": {"type": "string", "hidden": True},
-            "random_sent_illust_retention_days": {"type": "int", "min": 1, "max": 365},
-            # Fanbox 批量下载策略参数（非必要不修改）
-            "fanbox_dl_page_limit": {
-                "type": "int",
-                "min": 1,
-                "max": 300,
-                "hidden": True,
-            },
-            "fanbox_dl_max_429_retries": {
-                "type": "int",
-                "min": 0,
-                "max": 20,
-                "hidden": True,
-            },
-            "fanbox_dl_max_cf_consecutive": {
-                "type": "int",
-                "min": 1,
-                "max": 20,
-                "hidden": True,
-            },
-            "fanbox_dl_max_retries": {
-                "type": "int",
-                "min": 0,
-                "max": 20,
-                "hidden": True,
-            },
-            "fanbox_dl_concurrency": {
-                "type": "int",
-                "min": 1,
-                "max": 16,
-                "hidden": True,
-            },
-            "fanbox_dl_prefetch_queue": {
-                "type": "int",
-                "min": 1,
-                "max": 32,
-                "hidden": True,
-            },
-            "fanbox_dl_pack_size_mb": {
-                "type": "int",
-                "min": 1,
-                "max": 2048,
-                "hidden": True,
-            },
-            "fanbox_dl_send_limit_mb": {
-                "type": "int",
-                "min": 0,
-                "max": 102400,
-                "hidden": True,
             },
         }
 
@@ -358,143 +244,52 @@ class PixivConfigManager:
             return "# Pixiv 配置命令帮助\n\n配置帮助信息加载失败，请检查帮助文件。"
 
     def get_current_config(self) -> Dict[str, Any]:
-        """获取当前配置（只显示常用配置项，隐藏敏感信息）"""
-        # 只显示用户常用的配置项，隐藏敏感和不常用的配置
-        display_keys = [
-            "return_count",
-            "r18_mode",
-            "filter_r18g_only",
-            "ai_filter_mode",
-            "ai_detection_mode",
-            "min_bookmarks",
-            "min_views",
-            "min_likes",
-            "show_filter_result",
-            "single_response_mode",
-            "show_details",
-            "deep_search_depth",
-            "forward_threshold",
-            "image_quality",
-            "image_send_method",
-            "pil_compress_quality",
-            "pil_compress_target_kb",
-            "subscription_enabled",
-            "subscription_force_forward",
-            "subscription_max_pages",
-            "fanbox_data_source",
-            "fanbox_user_agent",
-            "random_search_min_interval",
-            "random_search_max_interval",
-            "random_sent_illust_retention_days",
-        ]
+        """聊天只展示可公开的配置项。令牌、代理等仅通过 WebUI 管理。"""
+        return {key: getattr(self.config, key) for key in self.schema}
 
-        current = {}
-        for k in display_keys:
-            if k in self.schema.keys():
-                current[k] = getattr(self.config, k, None)
-        return current
-
-    def validate_and_set_config(self, key: str, value: str) -> tuple[bool, str]:
-        """验证并设置配置"""
-        if key not in self.schema:
-            # 只显示非隐藏的参数
-            visible_keys = [
-                k for k, v in self.schema.items() if not v.get("hidden", False)
-            ]
-            return False, f"不支持的参数: {key}\n可用参数: {', '.join(visible_keys)}"
-
-        schema_item = self.schema[key]
-        typ = schema_item["type"]
-
+    def validate_and_set_config(self, key: str, value: str) -> str:
+        option = self.schema.get(key)
+        if not option:
+            return "此参数无法在聊天中设置，请在 AstrBot WebUI 中管理。"
+        kind = option["type"]
+        if kind == "enum":
+            choices = {item.replace(" ", "_"): item for item in option["choices"]}
+            value = choices.get(value, value)
+            if value not in option["choices"]:
+                return f"参数值无效，可选值为 {', '.join(choices)}。"
+            parsed = value
+        elif kind == "bool":
+            flag = value.lower()
+            if flag not in {"true", "false", "yes", "no", "1", "0", "on", "off"}:
+                return "请使用 true 或 false。"
+            parsed = flag in {"true", "yes", "1", "on"}
+        elif kind == "int":
+            try:
+                parsed = int(value)
+            except ValueError:
+                return f"{key} 必须是整数。"
+            if not option["min"] <= parsed <= option["max"]:
+                return f"{key} 的范围为 {option['min']} 到 {option['max']}。"
+        else:
+            return "无法识别此参数的类型。"
         try:
-            if typ == "enum":
-                value_normalized = value.replace("_", " ")
-                choices_map = {c.replace(" ", "_"): c for c in schema_item["choices"]}
-                if value in choices_map:
-                    value_normalized = choices_map[value]
-                if value_normalized not in schema_item["choices"]:
-                    return (
-                        False,
-                        f"无效值: {value}\n可选值: {', '.join(schema_item['choices'])}\n可用下划线代替空格，如: 允许_R18",
-                    )
-                setattr(self.config, key, value_normalized)
-            elif typ == "bool":
-                v = value.lower()
-                if v in ("true", "1", "yes", "on"):
-                    v = True
-                elif v in ("false", "0", "no", "off"):
-                    v = False
-                else:
-                    return False, "布尔值仅支持: true/false/yes/no/on/off/1/0"
-                setattr(self.config, key, v)
-            elif typ == "int":
-                try:
-                    v = int(value)
-                    # 应用标准的 min/max 检查
-                    minv, maxv = (
-                        schema_item.get("min", None),
-                        schema_item.get("max", None),
-                    )
-                    if (minv is not None and v < minv) or (
-                        maxv is not None and v > maxv
-                    ):
-                        return False, f"配置项 {key} 的值必须在 {minv} 到 {maxv} 之间。"
-
-                    # 特殊处理映射关系
-                    if key == "refresh_token_interval_minutes":
-                        setattr(self.config, "refresh_interval", v)
-                    else:
-                        setattr(self.config, key, v)
-                except ValueError:
-                    return False, f"配置项 {key} 的值 '{value}' 不是有效的整数。"
-            elif typ == "string":
-                setattr(self.config, key, value)
-
-            self.config.save_config()
-            # 获取实际设置的值
-            if key == "refresh_token_interval_minutes":
-                actual_value = getattr(self.config, "refresh_interval")
-            else:
-                actual_value = getattr(self.config, key)
-            return True, f"{key} 已更新为: {actual_value}"
-        except Exception as e:
-            return False, f"设置失败: {e}"
+            self.config.save_option(key, parsed)
+        except Exception as exc:
+            logger.warning(f"保存 Pixiv 配置 {key} 失败（{type(exc).__name__}）")
+            return "配置保存失败，请检查文件权限和存储空间后重试。"
+        return f"{key} 已更新为 {parsed}。"
 
     def get_param_info(self, key: str) -> str:
-        """获取参数信息"""
-        if key not in self.schema:
-            # 只显示非隐藏的参数
-            visible_keys = [
-                k for k, v in self.schema.items() if not v.get("hidden", False)
-            ]
-            return f"不支持的参数: {key}\n可用参数: {', '.join(visible_keys)}"
-
-        # 检查是否为隐藏参数
-        schema_item = self.schema[key]
-        if schema_item.get("hidden", False):
-            visible_keys = [
-                k for k, v in self.schema.items() if not v.get("hidden", False)
-            ]
-            return f"参数 {key} 不可查看\n可用参数: {', '.join(visible_keys)}"
-
-        # 获取当前值，处理映射关系
-        if key == "refresh_token_interval_minutes":
-            current_value = getattr(self.config, "refresh_interval", 180)
+        option = self.schema.get(key)
+        if not option:
+            return "此参数无法在聊天中查看。发送 /pixiv_config show 查看可用参数。"
+        if option["type"] == "enum":
+            values = ", ".join(item.replace(" ", "_") for item in option["choices"])
+        elif option["type"] == "bool":
+            values = "true, false"
         else:
-            current_value = getattr(self.config, key, "未设置")
-
-        msg = f"{key} 当前值: {current_value}\n"
-        if schema_item["type"] == "enum":
-            msg += f"可选值: {', '.join(schema_item['choices'])}"
-        elif schema_item["type"] == "bool":
-            msg += "可选值: true, false"
-        elif schema_item["type"] == "int":
-            minv, maxv = schema_item.get("min", None), schema_item.get("max", None)
-            msg += f"可选范围: {minv} ~ {maxv}"
-        elif schema_item["type"] == "string":
-            msg += "可选值: 任意字符串"
-
-        return msg
+            values = f"{option['min']} 到 {option['max']}"
+        return f"{key} 当前值为 {getattr(self.config, key)}。可选值为 {values}。"
 
     async def handle_config_command(self, event, arg1: str = "", arg2: str = ""):
         """处理配置命令"""
@@ -519,16 +314,6 @@ class PixivConfigManager:
         if len(args) == 1:
             return self.get_param_info(key)
 
-        # 2参数：设置
-        value = args[1]
-        success, message = self.validate_and_set_config(key, value)
-
-        if success:
-            # 设置成功后，返回当前配置
-            current = self.get_current_config()
-            msg = f"{message}\n\n# 当前 Pixiv 配置\n"
-            for k, v in current.items():
-                msg += f"{k}: {v}\n"
-            return msg
-        else:
-            return message
+        if not event.is_admin():
+            return "只有 AstrBot 管理员可以修改插件配置。"
+        return self.validate_and_set_config(key, args[1])

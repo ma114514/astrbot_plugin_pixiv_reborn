@@ -34,10 +34,7 @@ class IllustSearchMixin:
 
         if not cleaned_tags:
             logger.info("Pixiv 插件：用户未提供搜索标签或标签为空，返回帮助信息。")
-            yield event.plain_result(
-                "请输入要搜索的标签。使用 `/pixiv_help` 查看帮助。\n"
-                + self.pixiv_config.get_auth_error_message()
-            )
+            yield event.plain_result("请输入要搜索的标签。使用 /pixiv_help 查看帮助。")
             return
 
         # 验证是否已认证
@@ -94,7 +91,6 @@ class IllustSearchMixin:
                 build_detail_message,
                 send_pixiv_image,
                 send_forward_message,
-                is_novel=False,
             ):
                 yield result
 
@@ -184,7 +180,6 @@ class IllustSearchMixin:
                 build_detail_message,
                 send_pixiv_image,
                 send_forward_message,
-                is_novel=False,
             ):
                 yield result
 
@@ -238,7 +233,6 @@ class IllustSearchMixin:
                 build_detail_message,
                 send_pixiv_image,
                 send_forward_message,
-                is_novel=False,
             ):
                 yield result
 
@@ -427,7 +421,6 @@ class IllustSearchMixin:
                 build_detail_message,
                 send_pixiv_image,
                 send_forward_message,
-                is_novel=False,
             ):
                 yield result
 
@@ -564,7 +557,6 @@ class IllustSearchMixin:
                 build_detail_message,
                 send_pixiv_image,
                 send_forward_message,
-                is_novel=False,
             ):
                 yield result
 
@@ -720,7 +712,6 @@ class IllustSearchMixin:
                 build_detail_message,
                 send_pixiv_image,
                 send_forward_message,
-                is_novel=False,
             ):
                 yield result
 
@@ -743,18 +734,8 @@ class IllustSearchMixin:
         用法: /pixiv_hot <标签> [时间范围] [页数]
         时间范围: day(一天内), week(一周内,默认), month(一月内), all(全部)
         """
-        args_list = [
-            x.strip()
-            for x in [tag, duration, pages]
-            if isinstance(x, str) and x.strip()
-        ]
-
-        # 兼容旧调用：将完整参数放在第一个入参中
-        if len(args_list) <= 1 and args_list:
-            args_list = args_list[0].split()
-
-        # 帮助信息
-        if not args_list or args_list[0].lower() == "help":
+        search_tag = tag.strip()
+        if not search_tag or search_tag.lower() == "help":
             help_text = (
                 "🔥 **热度搜索** - 按收藏数排序搜索作品\n\n"
                 "**用法**: `/pixiv_hot <标签> [时间范围] [页数]`\n\n"
@@ -769,11 +750,9 @@ class IllustSearchMixin:
             yield event.plain_result(help_text)
             return
 
-        search_tag = args_list[0]
-        duration_param = args_list[1] if len(args_list) > 1 else "week"
-        pages_to_fetch = (
-            int(args_list[2]) if len(args_list) > 2 and args_list[2].isdigit() else 5
-        )
+        duration_param = duration.strip() or "week"
+        pages = pages.strip()
+        pages_to_fetch = int(pages) if pages.isdigit() else 5
 
         duration_map = {
             "day": "within_last_day",
@@ -873,7 +852,6 @@ class IllustSearchMixin:
                 build_detail_message,
                 send_pixiv_image,
                 send_forward_message,
-                is_novel=False,
             ):
                 yield result
 

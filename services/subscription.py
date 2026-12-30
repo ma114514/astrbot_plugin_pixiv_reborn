@@ -1,3 +1,5 @@
+"""画师订阅检查与推送。所有会话共用一次分页查询，各自确认处理进度。"""
+
 import asyncio
 from datetime import datetime, timedelta
 
@@ -5,208 +7,220 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from astrbot.api import logger
 
 from ..domain.tag import build_detail_message
-from ..infra.database import get_all_subscriptions, update_last_notified_id
-from ..infra.message import CaptureEvent, chain_contains_image
-from ..media.pixiv_utils import (
-    filter_items,
-    send_forward_message,
-    send_pixiv_image,
-)
+from ..infra.database import get_all_subscriptions, is_current, update_last_notified_id
+from ..infra.message import CaptureEvent, image_count
+from ..media.pixiv_utils import filter_items, send_forward_message, send_pixiv_image
+from .artist_feed import API_TIMEOUT, PENDING_BASELINE, fetch_artist_page
+
+SEND_TIMEOUT = 60
 
 
 class SubscriptionService:
-    """画师订阅检查与推送服务。"""
-
     def __init__(self, client_wrapper, pixiv_config, context):
         self.client_wrapper = client_wrapper
         self.client = client_wrapper.client_api
         self.pixiv_config = pixiv_config
         self.context = context
         self.scheduler = AsyncIOScheduler(timezone="Asia/Shanghai")
-        self.job = None
+        self._running = None
+        self._stopped = False
 
     def start(self):
-        """启动后台任务。"""
-        if not self.scheduler.running:
-            self.job = self.scheduler.add_job(
+        if not self.scheduler.running and not self._stopped:
+            self.scheduler.add_job(
                 self.check_subscriptions,
                 "interval",
                 minutes=self.pixiv_config.subscription_check_interval_minutes,
-                next_run_time=datetime.now() + timedelta(seconds=10),
+                next_run_time=datetime.now(self.scheduler.timezone)
+                + timedelta(seconds=10),
+                max_instances=1,
+                coalesce=True,
             )
             self.scheduler.start()
 
-    def stop(self):
-        """停止后台任务。"""
+    async def stop(self):
+        self._stopped = True
         if self.scheduler.running:
-            self.scheduler.shutdown()
-            logger.info("订阅检查服务已停止。")
+            self.scheduler.shutdown(wait=False)
+        current = self._running
+        if current is not None and current is not asyncio.current_task():
+            current.cancel()
+            await asyncio.gather(current, return_exceptions=True)
 
     async def check_subscriptions(self):
-        """检查所有订阅并按 (sub_type, target_id) 聚合，避免重复拉取 API。"""
-        if not await self.client_wrapper.authenticate():
-            logger.debug("订阅检查跳过：Pixiv API 当前未认证。")
+        if self._stopped or self._running or not self.pixiv_config.subscription_enabled:
             return
-
-        subscriptions = get_all_subscriptions()
-        if not subscriptions:
-            return
-
-        groups: dict[tuple[str, str], list] = {}
-        for sub in subscriptions:
-            groups.setdefault((sub.sub_type, sub.target_id), []).append(sub)
-
-        for (sub_type, target_id), subs in groups.items():
-            try:
-                if sub_type == "artist":
-                    await self.check_artist_updates_aggregated(int(target_id), subs)
-            except Exception as e:
-                logger.error(f"检查订阅 {sub_type}: {target_id} 时发生错误: {e}")
-            await asyncio.sleep(3)
+        self._running = asyncio.current_task()
+        try:
+            groups = {}
+            for sub in get_all_subscriptions():
+                groups.setdefault(sub.target_id, []).append(sub)
+            if not groups or not await self.client_wrapper.authenticate():
+                return
+            for index, (target, subs) in enumerate(groups.items()):
+                if index:
+                    await asyncio.sleep(3)
+                try:
+                    await self.check_artist_updates_aggregated(int(target), subs)
+                except Exception as exc:
+                    logger.warning(
+                        f"画师 {target} 订阅检查失败（{type(exc).__name__}），下轮重试"
+                    )
+        finally:
+            self._running = None
 
     async def check_artist_updates_aggregated(self, artist_id: int, subs: list):
-        """拉取一次画师作品，然后并发向所有订阅推送。"""
-        json_result = await asyncio.to_thread(self.client.user_illusts, artist_id)
-        if not json_result or not json_result.illusts:
-            return
-
-        all_illusts = sorted(json_result.illusts, key=lambda i: i.id, reverse=True)
-        tasks = [self._send_artist_updates_to_sub(sub, all_illusts) for sub in subs]
-        if tasks:
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-            for result in results:
-                if isinstance(result, Exception):
-                    logger.error(f"订阅推送任务异常: {result}")
-
-    async def _send_artist_updates_to_sub(self, sub, all_illusts: list):
-        """向单个订阅推送新作品；仅在发送成功后推进游标。"""
-        new_illusts = []
-        for illust in all_illusts:
-            if illust.id > sub.last_notified_illust_id:
-                new_illusts.append(illust)
-            else:
+        """只有从第一页连续查到各自旧进度的会话，才能处理本轮作品。"""
+        waiting = list(subs)
+        ready = []
+        by_id = {}
+        offset = 0
+        oldest = None
+        while waiting:
+            try:
+                page = await fetch_artist_page(self.client_wrapper, artist_id, offset)
+                page_oldest = min((row.id for row in page.items), default=None)
+                if oldest is not None and (
+                    page_oldest is None or page_oldest >= oldest
+                ):
+                    raise ValueError("作品分页未向前推进")
+            except Exception as exc:
+                logger.warning(
+                    f"画师 {artist_id} 作品列表在位置 {offset} 中断（{type(exc).__name__}），"
+                    f"{len(waiting)} 个未查到起点的会话保留进度。"
+                )
                 break
 
-        if not new_illusts:
+            oldest = page_oldest
+            for item in page.items:
+                by_id.setdefault(item.id, item)
+
+            remaining = []
+            for sub in waiting:
+                cursor = sub.last_notified_illust_id
+                if cursor == PENDING_BASELINE:
+                    # 只以本轮第一页建立起点。即使本轮有新作也不向该会话回推。
+                    try:
+                        update_last_notified_id(sub, page.baseline)
+                    except Exception as exc:
+                        logger.warning(
+                            f"保存订阅起点失败（{type(exc).__name__}），下轮重试"
+                        )
+                elif page.next_offset is None or oldest <= cursor:
+                    ready.append(sub)
+                else:
+                    remaining.append(sub)
+            waiting = remaining
+            offset = page.next_offset
+
+        if not ready or not by_id:
             return
+        ordered = [by_id[key] for key in sorted(by_id)]
+        results = await asyncio.gather(
+            *(self._send_artist_updates_to_sub(sub, ordered) for sub in ready),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, Exception):
+                logger.warning(
+                    f"画师 {artist_id} 推送中断（{type(result).__name__}），保留已提交进度"
+                )
 
-        new_illusts.reverse()  # 最新作品在最后发送
-
-        for illust in new_illusts:
-            filtered_illusts, _ = filter_items([illust], f"画师订阅: {sub.target_name}")
-            if filtered_illusts:
-                sent_ok = await self.send_update(sub, filtered_illusts[0])
-                if not sent_ok:
-                    logger.warning(
-                        "订阅发送失败，保留 last_notified_illust_id 不变，"
-                        f"下次将重试。artist={sub.target_id}, illust={illust.id}"
-                    )
+    async def _send_artist_updates_to_sub(self, sub, ordered: list):
+        """按作品 ID 递增处理。单个会话失败不会阻塞其他会话。"""
+        if sub.last_notified_illust_id == PENDING_BASELINE:
+            return
+        sent = False
+        for illust in ordered:
+            if illust.id <= sub.last_notified_illust_id:
+                continue
+            accepted, _ = filter_items([illust], f"画师订阅 {sub.target_name}")
+            if accepted:
+                if sent:
+                    await asyncio.sleep(1.5)
+                if not is_current(sub):
                     return
-            update_last_notified_id(sub.chat_id, sub.sub_type, sub.target_id, illust.id)
-            await asyncio.sleep(1.5)
+                if await self.send_update(sub, accepted[0]) is not True:
+                    logger.warning(f"作品 {illust.id} 未确认送达，下轮从该作品重试")
+                    return
+                sent = True
+            if not update_last_notified_id(sub, illust.id):
+                return
 
-    async def _ensure_full_pages(self, illust):
-        """user_illusts 未返回 meta_pages 时，补拉 illust_detail 以拿到全部页面。"""
-        pages = list(getattr(illust, "meta_pages", None) or [])
-        page_count = int(getattr(illust, "page_count", 1) or 1)
-        if page_count <= 1 or pages or not self.client:
+    @staticmethod
+    def _required_pages(illust, limit: int) -> int:
+        count = max(1, int(getattr(illust, "page_count", 1) or 1))
+        return min(limit, count) if limit > 0 else count
+
+    async def _ensure_full_pages(self, illust, needed: int):
+        if needed <= 1 or len(getattr(illust, "meta_pages", None) or []) >= needed:
             return illust
-        try:
-            detail = await asyncio.to_thread(
-                self.client.illust_detail, getattr(illust, "id", None)
-            )
-            full = getattr(detail, "illust", None) if detail else None
-            if full and (getattr(full, "meta_pages", None) or []):
-                return full
-        except Exception as exc:
-            logger.warning(
-                f"补拉作品详情失败，将退回首图: illust={getattr(illust, 'id', None)} - {exc}"
-            )
-        return illust
+        detail = await asyncio.wait_for(
+            self.client_wrapper.call_pixiv_api(self.client.illust_detail, illust.id),
+            timeout=API_TIMEOUT,
+        )
+        full = getattr(detail, "illust", None)
+        if not full or full.id != illust.id or len(full.meta_pages or []) < needed:
+            raise ValueError("作品页面不完整")
+        return full
+
+    async def _deliver(self, sub, message):
+        if self._stopped or not is_current(sub):
+            return None
+        return await asyncio.wait_for(
+            self.context.send_message(sub.session_id, message), timeout=SEND_TIMEOUT
+        )
 
     async def send_update(self, sub, illust) -> bool:
-        """发送更新通知；多图优先合并转发，失败时回退逐页发送。"""
+        """仅明确送达所需图片或补查后命中过滤规则时完成该作品。"""
         try:
-            mock_event = CaptureEvent()
-            illust = await self._ensure_full_pages(illust)
-            detail_message = (
-                f"您订阅的 {sub.sub_type} [{sub.target_name}] 有新作品啦！\n"
-            )
-            detail_message += build_detail_message(illust, is_novel=False)
-
-            # Issue #53: 订阅始终发送全部页面，不再提供“仅首图”开关。
-            send_all_pages = True
-            max_pages = int(
-                getattr(self.pixiv_config, "subscription_max_pages", 0) or 0
-            )
-            page_count = int(getattr(illust, "page_count", 1) or 1)
-            # 多图必须经过转发聚合路径；单图沿用现有订阅转发配置。
-            use_forward = (
-                bool(getattr(self.pixiv_config, "subscription_force_forward", True))
-                or page_count > 1
-            )
-
-            if use_forward:
-                forward_messages = 0
-                forward_ok = 0
-                async for message_content in send_forward_message(
+            limit = self.pixiv_config.subscription_max_pages
+            needed = self._required_pages(illust, limit)
+            full = await self._ensure_full_pages(illust, needed)
+            if full is not illust:
+                accepted, _ = filter_items([full], f"画师订阅 {sub.target_name}")
+                if not accepted:
+                    return True
+                illust = full
+            event = CaptureEvent()
+            summary = build_detail_message(illust)
+            if self.pixiv_config.subscription_force_forward or needed > 1:
+                async for message in send_forward_message(
                     self.client,
-                    mock_event,
+                    event,
                     [illust],
-                    lambda item: build_detail_message(item, is_novel=False),
-                    send_all_pages=send_all_pages,
-                    max_pages=max_pages,
-                    summary_text=detail_message,
+                    build_detail_message,
+                    send_all_pages=True,
+                    max_pages=limit,
+                    summary_text=summary,
                     single_batch=True,
                 ):
-                    if not message_content:
-                        continue
-                    forward_messages += 1
-                    delivered = await self.context.send_message(
-                        sub.session_id, message_content
-                    )
-                    if bool(delivered) and chain_contains_image(
-                        getattr(message_content, "chain", None)
-                    ):
-                        forward_ok += 1
+                    # 单批合并转发。有缺图时不发送残缺的转发，改用逐页路径。
+                    if not message or image_count(message.chain) != needed:
+                        break
+                    delivered = await self._deliver(sub, message)
+                    if delivered is True:
+                        return True
+                    if delivered is not False:
+                        return False
+                    break
 
-                if forward_messages and forward_ok == forward_messages:
-                    return True
-                if forward_ok:
-                    # 部分转发已送达，回退逐页会造成重复，交由下一轮重试。
-                    return False
-                logger.warning(
-                    "订阅合并转发未送达图片，回退逐页发送。"
-                    f"chat={sub.chat_id}, illust={illust.id}"
-                )
-
-            delivered_all = True
-            sent_any = False
-            async for message_content in send_pixiv_image(
+            delivered_count = 0
+            async for message in send_pixiv_image(
                 self.client,
-                mock_event,
+                event,
                 illust,
-                detail_message,
+                summary,
                 self.pixiv_config.show_details,
-                send_all_pages=send_all_pages,
-                max_pages=max_pages,
+                send_all_pages=True,
+                max_pages=limit,
             ):
-                if not message_content:
-                    continue
-                delivered = await self.context.send_message(
-                    sub.session_id, message_content
-                )
-                if bool(delivered) and chain_contains_image(
-                    getattr(message_content, "chain", None)
-                ):
-                    sent_any = True
-                else:
-                    delivered_all = False
-            return sent_any and delivered_all
-
-        except Exception as e:
-            logger.error(f"发送订阅更新时出错: {e}")
-            import traceback
-
-            logger.error(traceback.format_exc())
+                if not message or image_count(message.chain) != 1:
+                    return False
+                if await self._deliver(sub, message) is not True:
+                    return False
+                delivered_count += 1
+            return delivered_count == needed
+        except Exception as exc:
+            logger.warning(f"作品 {illust.id} 推送失败（{type(exc).__name__}）")
             return False

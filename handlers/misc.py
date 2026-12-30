@@ -67,56 +67,39 @@ class MiscHandler:
             yield event.plain_result(help_text)
             return
 
-        # 验证设置参数
-        valid_settings = ["true", "false", "1", "0", "yes", "no", "on", "off"]
-        if setting.lower() not in valid_settings:
-            yield event.plain_result(
-                f"无效的设置值: {setting}\n可用值: {', '.join(valid_settings)}"
-            )
+        if not event.is_admin():
+            yield event.plain_result("只有 AstrBot 管理员可以修改 Pixiv 账号设置。")
             return
 
-        # 转换为字符串 "true" 或 "false" (API要求)
-        setting_str = (
-            "true" if setting.lower() in ["true", "1", "yes", "on"] else "false"
-        )
+        value = setting.lower()
+        if value not in {"true", "false", "1", "0", "yes", "no", "on", "off"}:
+            yield event.plain_result("请使用 true 或 false。")
+            return
 
-        # 验证是否已认证
+        show = value in {"true", "1", "yes", "on"}
         if not await self.client_wrapper.authenticate():
             yield event.plain_result(self.pixiv_config.get_auth_error_message())
             return
-
-        logger.info(f"Pixiv 插件：正在设置AI作品显示 - 设置: {setting_str}")
-
         try:
-            # 调用 API
             result = await self.client_wrapper.call_pixiv_api(
-                self.client.user_edit_ai_show_settings, setting=setting_str
+                self.client.user_edit_ai_show_settings,
+                setting="true" if show else "false",
             )
-
-            if result and hasattr(result, "error") and result.error:
-                yield event.plain_result(
-                    f"设置AI作品显示失败: {result.error.get('message', '未知错误')}"
-                )
+            if result is None or getattr(result, "error", None):
+                yield event.plain_result("Pixiv 未确认设置成功，请稍后重试。")
                 return
+        except Exception as exc:
+            logger.warning(f"更新 Pixiv 账号设置失败（{type(exc).__name__}）")
+            yield event.plain_result("Pixiv 未确认设置成功，请稍后重试。")
+            return
 
-            # 同时更新本地配置
-            if setting_str == "true":
-                self.pixiv_config.ai_filter_mode = "显示 AI 作品"
-                mode_desc = "显示AI作品"
-            else:
-                self.pixiv_config.ai_filter_mode = "过滤 AI 作品"
-                mode_desc = "过滤AI作品"
-
-            # 保存配置
-            self.pixiv_config.save_config()
-
+        mode = "显示 AI 作品" if show else "过滤 AI 作品"
+        try:
+            self.pixiv_config.save_option("ai_filter_mode", mode)
+        except Exception as exc:
+            logger.warning(f"保存本地 AI 作品设置失败（{type(exc).__name__}）")
             yield event.plain_result(
-                f"AI作品设置已更新为: {mode_desc}\n本地配置已同步更新。"
+                "Pixiv 已更新，本地配置保存失败。请在 AstrBot WebUI 中检查 AI 作品过滤设置。"
             )
-
-        except Exception as e:
-            logger.error(f"Pixiv 插件：设置AI作品显示时发生错误 - {e}")
-            import traceback
-
-            logger.error(traceback.format_exc())
-            yield event.plain_result(f"设置AI作品显示时发生错误: {str(e)}")
+            return
+        yield event.plain_result(f"Pixiv 与本地配置已更新为{mode}。")

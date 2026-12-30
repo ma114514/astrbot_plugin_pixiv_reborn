@@ -124,6 +124,28 @@ def _extract_tag_names(tags) -> List[str]:
     return [name] if name else []
 
 
+def matches_excluded_keyword(item) -> bool:
+    """Match the plugin's exclusion keywords against original and translated tags."""
+    keywords = getattr(_FILTER_CONFIG_SOURCE, "excluded_keywords", ())
+    if not keywords:
+        return False
+
+    tags = _get_value(item, "tags")
+    if not tags:
+        return False
+    if not isinstance(tags, (list, tuple, set)):
+        tags = (tags,)
+
+    for tag in tags:
+        names = (
+            _extract_tag_name(tag).casefold(),
+            _extract_tag_translated_name(tag).casefold(),
+        )
+        if any(keyword in name for name in names for keyword in keywords):
+            return True
+    return False
+
+
 def is_r18(item):
     """检查作品是否为R18内容（包含R18G）"""
     x_restrict = _to_int(_get_value(item, "x_restrict", "xRestrict"))
@@ -302,7 +324,11 @@ def _apply_filters(item, config: FilterConfig) -> bool:
 
 
 def _generate_filter_messages(
-    initial_count: int, filtered_count: int, config: FilterConfig, illusts: List
+    initial_count: int,
+    filtered_count: int,
+    config: FilterConfig,
+    illusts: List,
+    keyword_filtered: bool,
 ) -> List[str]:
     """生成过滤结果消息"""
     filter_msgs = []
@@ -311,25 +337,39 @@ def _generate_filter_messages(
         return filter_msgs
 
     # 有作品被过滤的情况
-    if filtered_count < initial_count:
+    if 0 < filtered_count < initial_count:
         filter_reasons = []
-        if config.r18_mode in ["过滤 R18", "仅 R18"]:
+        if (
+            config.r18_mode == "过滤 R18" and any(is_r18(item) for item in illusts)
+        ) or (
+            config.r18_mode == "仅 R18" and any(not is_r18(item) for item in illusts)
+        ):
             filter_reasons.append("R18")
-        elif config.filter_r18g_only:
+        if config.filter_r18g_only and any(is_r18g(item) for item in illusts):
             filter_reasons.append("R18G")
-        if config.ai_filter_mode in ["过滤 AI 作品", "仅 AI 作品"]:
+        if (
+            config.ai_filter_mode == "过滤 AI 作品"
+            and any(is_ai(item, config.ai_detection_mode) for item in illusts)
+        ) or (
+            config.ai_filter_mode == "仅 AI 作品"
+            and any(not is_ai(item, config.ai_detection_mode) for item in illusts)
+        ):
             filter_reasons.append("AI")
-        if config.excluded_tags:
+        if config.excluded_tags and any(
+            has_excluded_tags(item, config.excluded_tags) for item in illusts
+        ):
             filter_reasons.append("排除标签")
+        if keyword_filtered:
+            filter_reasons.append("排除关键词")
         if config.enable_stat_filters:
             filter_reasons.extend(_get_low_stat_reasons(illusts, config))
 
         if filter_reasons:
             filter_msgs.append(
-                f"部分作品因 {'/'.join(filter_reasons)} 设置被过滤 "
-                f"(找到 {initial_count} 个符合所有标签的作品，最终剩 {filtered_count} 个可发送)。"
+                f"部分作品因 {'、'.join(filter_reasons)} 被过滤。"
+                f"共找到 {initial_count} 件作品，筛选后剩 {filtered_count} 件。"
             )
-    elif initial_count > 0:
+    elif filtered_count == initial_count and initial_count > 0:
         filter_msgs.append(
             f"筛选完成，共找到 {initial_count} 个符合所有标签「{config.display_tag_str or ''}」的作品。"
             f"正在发送最多 {config.return_count} 张..."
@@ -337,13 +377,17 @@ def _generate_filter_messages(
 
     # 处理无结果的情况
     if filtered_count == 0:
-        filter_msgs.extend(_generate_no_result_messages(initial_count, config, illusts))
+        filter_msgs.extend(
+            _generate_no_result_messages(
+                initial_count, config, illusts, keyword_filtered
+            )
+        )
 
     return filter_msgs
 
 
 def _generate_no_result_messages(
-    initial_count: int, config: FilterConfig, illusts: List
+    initial_count: int, config: FilterConfig, illusts: List, keyword_filtered: bool
 ) -> List[str]:
     """生成无结果时的详细消息"""
     msgs = []
@@ -357,22 +401,24 @@ def _generate_no_result_messages(
         is_ai(i, config.ai_detection_mode) for i in illusts
     ):
         no_result_reason.append("AI 作品")
-    if config.r18_mode == "仅 R18" and not any(is_r18(i) for i in illusts):
+    if config.r18_mode == "仅 R18" and any(not is_r18(i) for i in illusts):
         no_result_reason.append("非 R18 内容")
-    if config.ai_filter_mode == "仅 AI 作品" and not any(
-        is_ai(i, config.ai_detection_mode) for i in illusts
+    if config.ai_filter_mode == "仅 AI 作品" and any(
+        not is_ai(i, config.ai_detection_mode) for i in illusts
     ):
         no_result_reason.append("非 AI 作品")
     if config.excluded_tags and any(
         has_excluded_tags(i, config.excluded_tags) for i in illusts
     ):
         no_result_reason.append("包含排除标签")
+    if keyword_filtered:
+        no_result_reason.append("包含排除关键词")
     if config.enable_stat_filters:
         no_result_reason.extend(_get_low_stat_reasons(illusts, config))
 
     if no_result_reason and initial_count > 0:
         msgs.append(
-            f"所有找到的作品均为 {' 或 '.join(no_result_reason)}，根据当前设置已被过滤。"
+            f"没有作品通过筛选。命中的过滤条件包括 {'、'.join(no_result_reason)}。"
         )
     elif (
         initial_count == 0
@@ -399,13 +445,19 @@ def _generate_no_result_messages(
 
 
 def filter_illusts_with_reason(illusts, config: FilterConfig):
-    """统一 R18/AI/排除标签/互动阈值过滤逻辑，返回过滤后的作品列表和提示。"""
+    """统一过滤插画，返回过滤后的作品列表和提示。"""
     initial_count = len(illusts)
-    filtered_list = [item for item in illusts if _apply_filters(item, config)]
+    filtered_list = []
+    keyword_filtered = False
+    for item in illusts:
+        if matches_excluded_keyword(item):
+            keyword_filtered = True
+        elif _apply_filters(item, config):
+            filtered_list.append(item)
     filtered_count = len(filtered_list)
 
     filter_msgs = _generate_filter_messages(
-        initial_count, filtered_count, config, illusts
+        initial_count, filtered_count, config, illusts, keyword_filtered
     )
 
     return filtered_list, filter_msgs
@@ -431,54 +483,16 @@ def format_tags(tags) -> str:
     return ", ".join([t for t in result if t]) if result else "无"
 
 
-def build_detail_message(item, is_novel=False):
-    """
-    构建Pixiv作品详情信息：
-    - 插画：标题/作者/标签/链接
-    - 小说：小说标题/作者/标签/字数/系列/链接（缺失字段自动省略）
-    """
-    if is_novel:
-        title = getattr(item, "title", "")
-        author = getattr(item, "user", None)
-        if author and hasattr(author, "name"):
-            author = author.name
-        else:
-            author = getattr(item, "author", "未知")
-        tags_str = format_tags(getattr(item, "tags", []))
-        text_length = getattr(item, "text_length", None)
-        if text_length is None:
-            text_length = getattr(item, "word_count", "未知")
-        series = getattr(item, "series", None)
-        if series and hasattr(series, "title"):
-            series_title = series.title
-        elif isinstance(series, dict):
-            series_title = series.get("title", "未知")
-        elif isinstance(series, str) and series:
-            series_title = series
-        elif series:
-            series_title = str(series)
-        else:
-            series_title = "未知"
-        link = f"https://www.pixiv.net/novel/show.php?id={item.id}"
-        detail_message = (
-            f"小说标题: {title}\n"
-            f"作者: {author}\n"
-            f"标签: {tags_str}\n"
-            f"字数: {text_length}\n"
-            f"系列: {series_title}\n"
-            f"链接: {link}"
-        )
-        return detail_message
+def build_detail_message(item):
+    title = getattr(item, "title", "")
+    author = getattr(item, "user", None)
+    if author and hasattr(author, "name"):
+        author = author.name
     else:
-        title = getattr(item, "title", "")
-        author = getattr(item, "user", None)
-        if author and hasattr(author, "name"):
-            author = author.name
-        else:
-            author = getattr(item, "author", "")
-        tags_str = format_tags(getattr(item, "tags", []))
-        link = f"https://www.pixiv.net/artworks/{item.id}"
-        return f"标题: {title}\n作者: {author}\n标签: {tags_str}\n链接: {link}"
+        author = getattr(item, "author", "")
+    tags_str = format_tags(getattr(item, "tags", []))
+    link = f"https://www.pixiv.net/artworks/{item.id}"
+    return f"标题: {title}\n作者: {author}\n标签: {tags_str}\n链接: {link}"
 
 
 def has_excluded_tags(item, excluded_tags):

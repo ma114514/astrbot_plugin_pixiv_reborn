@@ -5,4 +5,4 @@ repos:
       - id: ruff
         # 自动修复 Ruff 发现的问题
         args: [--fix]
-      - id: ruff-format 
+      - id: ruff-format

@@ -1,7 +1,6 @@
 """AstrBot 消息适配器。
 
-集中封装后台任务中“模拟事件 → MessageChain”的桥接逻辑，避免各服务
-重复定义 MockEvent，并为订阅/随机搜索提供一致的成功判定。
+让画师订阅复用图片发送逻辑，并检查推送消息是否包含图片。
 """
 
 from __future__ import annotations
@@ -43,14 +42,12 @@ class CaptureEvent:
         return self._group_id
 
 
-def chain_contains_image(chain: Iterable[Any] | None) -> bool:
-    """递归判断消息链是否包含图片（支持 Nodes 合并转发）。"""
-
+def image_count(chain: Iterable[Any] | None) -> int:
+    """统计实际图片数，纯文字或部分下载失败的合并消息不能代表完整作品。"""
+    count = 0
     for component in chain or []:
         if isinstance(component, Image):
-            return True
-        if isinstance(component, Nodes):
-            for node in component.nodes:
-                if chain_contains_image(getattr(node, "content", None)):
-                    return True
-    return False
+            count += 1
+        elif isinstance(component, Nodes):
+            count += sum(image_count(node.content) for node in component.nodes)
+    return count

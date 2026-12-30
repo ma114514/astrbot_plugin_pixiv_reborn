@@ -10,7 +10,6 @@ from .services.subscription import SubscriptionService
 from .media.pixiv_utils import init_pixiv_utils
 from .infra.help import init_help_manager, get_help_message
 from .infra.paths import get_plugin_data_dir
-from .services.llm_tool import create_pixiv_llm_tools
 from .domain.tag import set_filter_config_source
 
 from .infra.config import PixivConfig, PixivConfigManager
@@ -19,11 +18,8 @@ from . import __version__
 from .core.client import PixivClientWrapper
 from .handlers.illust import IllustHandler
 from .handlers.user import UserHandler
-from .handlers.novel import NovelHandler
 from .handlers.subscribe import SubscribeHandler
-from .handlers.random_illust import RandomIllustHandler
 from .handlers.misc import MiscHandler
-from .handlers.fanbox import FanboxHandler
 
 
 class PixivSearchPlugin(Star):
@@ -53,28 +49,20 @@ class PixivSearchPlugin(Star):
         # 3. 初始化各个子系统 (Handlers)，把工具给它们
         self.illust_handler = IllustHandler(self.client_wrapper, self.pixiv_config)
         self.user_handler = UserHandler(self.client_wrapper, self.pixiv_config)
-        self.novel_handler = NovelHandler(self.client_wrapper, self.pixiv_config)
         self.subscribe_handler = SubscribeHandler(
             self.client_wrapper, self.pixiv_config
         )
-        self.random_illust_handler = RandomIllustHandler(
-            self.client_wrapper, self.pixiv_config, context
-        )
         self.misc_handler = MiscHandler(self.client_wrapper, self.pixiv_config)
-        self.fanbox_handler = FanboxHandler(self.pixiv_config, context=context)
 
         self.sub_service = None
-        self.random_search_service = None
 
     async def initialize(self) -> None:
         """AstrBot 生命周期：插件加载完成后执行异步初始化。"""
         await super().initialize()
 
-        # 使用插件统一数据目录（保留历史目录名以兼容已有数据）
         data_dir = get_plugin_data_dir()
         self.temp_dir = data_dir / "temp"
         self.temp_dir.mkdir(parents=True, exist_ok=True)
-        self.fanbox_handler.temp_dir = self.temp_dir
 
         # 初始化 PixivUtils 模块
         init_pixiv_utils(self.client, self.pixiv_config, self.temp_dir)
@@ -92,46 +80,29 @@ class PixivSearchPlugin(Star):
         # 启动后台刷新任务
         self.client_wrapper.start_refresh_task()
 
-        # 启动订阅服务
+        await self._apply_subscription_setting()
+
+    async def _apply_subscription_setting(self) -> None:
+        """启动、停用订阅时保持单一的轮询任务。"""
         if self.pixiv_config.subscription_enabled:
-            self.sub_service = SubscriptionService(
-                self.client_wrapper, self.pixiv_config, self.context
-            )
-            self.sub_service.start()
-        else:
-            logger.info("Pixiv 插件：订阅功能已禁用。")
-
-        # 启动随机搜索服务
-        self.random_search_service = self.random_illust_handler.random_search_service
-        self.random_search_service.start()
-
-        # 初始化LLM工具
-        logger.info(
-            f"Pixiv 插件：准备初始化LLM工具，client: {'已设置' if self.client else '未设置'}"
-        )
-        self.llm_tools = create_pixiv_llm_tools(
-            self.client, self.pixiv_config, self.client_wrapper
-        )
-        logger.info("Pixiv 插件：LLM工具已初始化。")
-
-        # 注册LLM工具到AstrBot
-        try:
-            self.context.add_llm_tools(*self.llm_tools)
-            logger.info(
-                f"Pixiv 插件：已注册 {len(self.llm_tools)} 个LLM工具到AstrBot系统。"
-            )
-        except Exception as e:
-            logger.error(f"Pixiv 插件：注册LLM工具失败 - {e}")
+            if self.sub_service is None:
+                self.sub_service = SubscriptionService(
+                    self.client_wrapper, self.pixiv_config, self.context
+                )
+                self.sub_service.start()
+        elif self.sub_service is not None:
+            service, self.sub_service = self.sub_service, None
+            await service.stop()
 
     @staticmethod
     def info() -> Dict[str, Any]:
         """返回插件元数据"""
         return {
             "name": "astrbot_plugin_pixiv_reborn",
-            "author": "vmoranv-reborn",
+            "author": "vmoranv-reborn, ma114514",
             "description": "Pixiv 图片搜索",
             "version": __version__,
-            "homepage": "https://github.com/vmoranv-reborn/astrbot_plugin_pixiv_reborn",
+            "homepage": "https://github.com/ma114514/astrbot_plugin_pixiv_reborn",
         }
 
     # --------插画类
@@ -244,48 +215,6 @@ class PixivSearchPlugin(Star):
         async for result in self.user_handler.pixiv_user_illusts(event, user_id):
             yield result
 
-    # --------小说类
-
-    @command("pixiv_novel")
-    async def pixiv_novel(self, event: AstrMessageEvent, tags: str = ""):
-        """处理 /pixiv_novel 命令，搜索 Pixiv 小说"""
-        async for result in self.novel_handler.pixiv_novel(event, tags):
-            yield result
-
-    @command("pixiv_novel_recommended")
-    async def pixiv_novel_recommended(self, event: AstrMessageEvent):
-        """获取 Pixiv 推荐小说"""
-        async for result in self.novel_handler.pixiv_novel_recommended(event):
-            yield result
-
-    @command("pixiv_novel_new")
-    async def pixiv_novel_new(self, event: AstrMessageEvent, max_novel_id: str = ""):
-        """获取大家的新小说"""
-        async for result in self.novel_handler.pixiv_novel_new(event, max_novel_id):
-            yield result
-
-    @command("pixiv_novel_series")
-    async def pixiv_novel_series(self, event: AstrMessageEvent, series_id: str = ""):
-        """获取小说系列详情"""
-        async for result in self.novel_handler.pixiv_novel_series(event, series_id):
-            yield result
-
-    @command("pixiv_novel_comments")
-    async def pixiv_novel_comments(
-        self, event: AstrMessageEvent, novel_id: str = "", offset: str = ""
-    ):
-        """获取指定小说的评论"""
-        async for result in self.novel_handler.pixiv_novel_comments(
-            event, novel_id, offset
-        ):
-            yield result
-
-    @command("pixiv_novel_download")
-    async def pixiv_novel_download(self, event: AstrMessageEvent, novel_id: str = ""):
-        """根据ID下载Pixiv小说为pdf文件"""
-        async for result in self.novel_handler.pixiv_novel_download(event, novel_id):
-            yield result
-
     # ----订阅类
 
     @command("pixiv_subscribe_add")
@@ -307,9 +236,9 @@ class PixivSearchPlugin(Star):
             yield result
 
     @command("pixiv_subscribe_list")
-    async def pixiv_subscribe_list(self, event: AstrMessageEvent, args: str = ""):
+    async def pixiv_subscribe_list(self, event: AstrMessageEvent):
         """查看当前订阅列表"""
-        async for result in self.subscribe_handler.pixiv_subscribe_list(event, args):
+        async for result in self.subscribe_handler.pixiv_subscribe_list(event):
             yield result
 
     @command("pixiv_help")
@@ -318,77 +247,6 @@ class PixivSearchPlugin(Star):
 
         help_text = get_help_message("pixiv_help", "帮助消息加载失败，请检查配置文件。")
         yield event.plain_result(help_text)
-
-    # ----随机搜索类
-
-    @command("pixiv_random_add")
-    async def pixiv_random_add(self, event: AstrMessageEvent, tags: str = ""):
-        """添加随机搜索标签"""
-        async for result in self.random_illust_handler.pixiv_random_add(event, tags):
-            yield result
-
-    @command("pixiv_random_del")
-    async def pixiv_random_del(self, event: AstrMessageEvent, index: str = ""):
-        """删除随机搜索标签"""
-        async for result in self.random_illust_handler.pixiv_random_del(event, index):
-            yield result
-
-    @command("pixiv_random_list")
-    async def pixiv_random_list(self, event: AstrMessageEvent, args: str = ""):
-        """列出当前群聊/用户的随机搜索标签"""
-        async for result in self.random_illust_handler.pixiv_random_list(event, args):
-            yield result
-
-    @command("pixiv_random_suspend")
-    async def pixiv_random_suspend(self, event: AstrMessageEvent):
-        """暂停当前群聊的随机搜索功能"""
-        async for result in self.random_illust_handler.pixiv_random_suspend(event):
-            yield result
-
-    @command("pixiv_random_resume")
-    async def pixiv_random_resume(self, event: AstrMessageEvent):
-        """恢复当前群聊的随机搜索功能"""
-        async for result in self.random_illust_handler.pixiv_random_resume(event):
-            yield result
-
-    @command("pixiv_random_status")
-    async def pixiv_random_status(self, event: AstrMessageEvent):
-        """查看随机搜索队列状态"""
-        async for result in self.random_illust_handler.pixiv_random_status(event):
-            yield result
-
-    @command("pixiv_random_force")
-    async def pixiv_random_force(self, event: AstrMessageEvent):
-        """强制执行当前群聊的随机搜索（调试用）"""
-        async for result in self.random_illust_handler.pixiv_random_force(event):
-            yield result
-
-    @command("pixiv_random_ranking_add")
-    async def pixiv_random_ranking_add(
-        self, event: AstrMessageEvent, mode: str = "", date: str = ""
-    ):
-        """添加随机排行榜配置"""
-        args = " ".join([x for x in [mode, date] if x])
-        async for result in self.random_illust_handler.pixiv_random_ranking_add(
-            event, args
-        ):
-            yield result
-
-    @command("pixiv_random_ranking_del")
-    async def pixiv_random_ranking_del(self, event: AstrMessageEvent, index: str = ""):
-        """删除随机排行榜配置"""
-        async for result in self.random_illust_handler.pixiv_random_ranking_del(
-            event, index
-        ):
-            yield result
-
-    @command("pixiv_random_ranking_list")
-    async def pixiv_random_ranking_list(self, event: AstrMessageEvent, args: str = ""):
-        """列出当前群聊的随机排行榜配置"""
-        async for result in self.random_illust_handler.pixiv_random_ranking_list(
-            event, args
-        ):
-            yield result
 
     # ----杂项类
     @command("pixiv_trending_tags")
@@ -404,12 +262,14 @@ class PixivSearchPlugin(Star):
             yield result
 
     @command("pixiv_config")
-    async def pixiv_config(
+    async def config_command(
         self, event: AstrMessageEvent, arg1: str = "", arg2: str = ""
     ):
         """查看或动态设置 Pixiv 插件参数（除 refresh_token）。"""
-        # 使用配置管理器处理命令
+        enabled = self.pixiv_config.subscription_enabled
         result = await self.config_manager.handle_config_command(event, arg1, arg2)
+        if enabled != self.pixiv_config.subscription_enabled:
+            await self._apply_subscription_setting()
         if result:
             yield event.plain_result(result)
 
@@ -425,75 +285,12 @@ class PixivSearchPlugin(Star):
         async for result in self.illust_handler.pixiv_hot(event, tag, duration, pages):
             yield result
 
-    @command("pixiv_fanbox_creator")
-    async def pixiv_fanbox_creator(
-        self,
-        event: AstrMessageEvent,
-        creator_input: str = "",
-        limit: str = "",
-    ):
-        """获取 Fanbox 创作者信息和最近帖子"""
-        args = " ".join([x for x in [creator_input, limit] if x])
-        async for result in self.fanbox_handler.pixiv_fanbox_creator(event, args):
-            yield result
-
-    @command("pixiv_fanbox_post")
-    async def pixiv_fanbox_post(self, event: AstrMessageEvent, args: str = ""):
-        """获取 Fanbox 帖子详情"""
-        async for result in self.fanbox_handler.pixiv_fanbox_post(event, args):
-            yield result
-
-    @command("pixiv_fanbox_recommended")
-    async def pixiv_fanbox_recommended(self, event: AstrMessageEvent, args: str = "5"):
-        """获取 Fanbox 推荐创作者"""
-        async for result in self.fanbox_handler.pixiv_fanbox_recommended(event, args):
-            yield result
-
-    @command("pixiv_fanbox_artist")
-    async def pixiv_fanbox_artist(
-        self,
-        event: AstrMessageEvent,
-        keyword: str = "",
-        limit: str = "",
-    ):
-        """按 Nekohouse artists 搜索 Fanbox 创作者"""
-        args = " ".join([x for x in [keyword, limit] if x])
-        async for result in self.fanbox_handler.pixiv_fanbox_artist(event, args):
-            yield result
-
-    @command("pixiv_fanbox_dl")
-    async def pixiv_fanbox_dl(self, event: AstrMessageEvent, args: str = ""):
-        """批量下载创作者 Fanbox 帖子"""
-        async for result in self.fanbox_handler.pixiv_fanbox_dl(event, args):
-            yield result
-
-    @command("pixiv_fanbox_dl_status")
-    async def pixiv_fanbox_dl_status(self, event: AstrMessageEvent):
-        """查看 Fanbox 下载任务进度"""
-        async for result in self.fanbox_handler.pixiv_fanbox_dl_status(event):
-            yield result
-
-    @command("pixiv_fanbox_dl_stop")
-    async def pixiv_fanbox_dl_stop(self, event: AstrMessageEvent):
-        """停止 Fanbox 下载任务"""
-        async for result in self.fanbox_handler.pixiv_fanbox_dl_stop(event):
-            yield result
-
-    @command("pixiv_fanbox_dl_view")
-    async def pixiv_fanbox_dl_view(self, event: AstrMessageEvent, args: str = ""):
-        """查看/发送/打包已下载的 Fanbox 内容"""
-        async for result in self.fanbox_handler.pixiv_fanbox_dl_view(event, args):
-            yield result
-
     async def terminate(self):
         """插件终止时调用的清理函数"""
         logger.info("Pixiv 搜索插件正在停用...")
         # 停止订阅服务
         if self.sub_service:
-            self.sub_service.stop()
-        # 停止随机搜索服务
-        if self.random_search_service:
-            await self.random_search_service.stop()
+            await self.sub_service.stop()
         # 取消后台刷新任务
         await self.client_wrapper.stop_refresh_task()
 

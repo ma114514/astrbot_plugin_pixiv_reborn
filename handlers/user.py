@@ -90,7 +90,7 @@ class UserHandler:
             # 如果有合规插画，发送第一张插画
             if filtered_illusts:
                 illust = filtered_illusts[0]
-                detail_message = build_detail_message(illust, is_novel=False)
+                detail_message = build_detail_message(illust)
                 async for result in send_pixiv_image(
                     self.client,
                     event,
@@ -149,7 +149,6 @@ class UserHandler:
                 detail_info += f"性别: {profile.gender if hasattr(profile, 'gender') else '未知'}\n"
                 detail_info += f"插画数: {profile.total_illusts if hasattr(profile, 'total_illusts') else '未知'}\n"
                 detail_info += f"漫画数: {profile.total_manga if hasattr(profile, 'total_manga') else '未知'}\n"
-                detail_info += f"小说数: {profile.total_novels if hasattr(profile, 'total_novels') else '未知'}\n"
                 detail_info += f"收藏数: {profile.total_illust_bookmarks_public if hasattr(profile, 'total_illust_bookmarks_public') else '未知'}\n"
 
             detail_info += (
@@ -235,7 +234,6 @@ class UserHandler:
                 build_detail_message,
                 send_pixiv_image,
                 send_forward_message,
-                is_novel=False,
             ):
                 yield result
 

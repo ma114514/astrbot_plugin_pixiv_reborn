@@ -9,6 +9,7 @@ from ..domain.tag import (
     FilterConfig,
     build_detail_message,
     filter_illusts_with_reason,
+    matches_excluded_keyword,
 )
 from ..infra.help import get_help_message
 from ..media.pixiv_utils import send_forward_message, send_pixiv_image
@@ -103,15 +104,13 @@ class IllustDetailMixin:
                     self.client,
                     event,
                     filtered_illusts,
-                    lambda illust: build_detail_message(illust, is_novel=False),
+                    build_detail_message,
                     send_all_pages=True,
                 ):
                     yield result
             else:
                 # 未启用转发时逐张发送
-                detail_message = build_detail_message(
-                    filtered_illusts[0], is_novel=False
-                )
+                detail_message = build_detail_message(filtered_illusts[0])
                 async for result in send_pixiv_image(
                     self.client,
                     event,
@@ -185,7 +184,6 @@ class IllustDetailMixin:
                 build_detail_message,
                 send_pixiv_image,
                 send_forward_message,
-                is_novel=False,
             ):
                 yield result
 
@@ -529,7 +527,11 @@ class IllustDetailMixin:
             if article_url:
                 showcase_info += f"链接: {article_url}\n"
 
-            # 获取特辑中的作品
+            artworks = [
+                artwork
+                for artwork in artworks or []
+                if not matches_excluded_keyword(artwork)
+            ]
             if artworks:
                 showcase_info += f"\n包含作品 ({len(artworks)}件):\n"
                 for i, artwork in enumerate(artworks[:10], 1):  # 限制显示前10个

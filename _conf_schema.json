@@ -7,109 +7,6 @@
         "is_sensitive": true,
         "required": true
     },
-    "fanbox_sessid": {
-        "description": "Pixiv Fanbox Session（FANBOXSESSID）",
-        "type": "string",
-        "hint": "用于访问受限 Fanbox 内容。格式通常为 `数字_字母数字`，可在浏览器 Cookie 的 FANBOXSESSID 中获取。",
-        "default": "",
-        "is_sensitive": true,
-        "required": false
-    },
-    "fanbox_cf_clearance": {
-        "description": "Fanbox cf_clearance（可选）",
-        "type": "string",
-        "hint": "仅当官方 API 被 Cloudflare 拦截（403）时填写。浏览器 F12 -> Application -> Cookies -> fanbox.cc 中复制 cf_clearance 的值。",
-        "default": "",
-        "is_sensitive": true,
-        "required": false
-    },
-    "fanbox_user_agent": {
-        "description": "Fanbox 请求 User-Agent（可选）",
-        "type": "string",
-        "hint": "建议填写与你浏览器一致的 UA；与 fanbox_cf_clearance 搭配可提升官方 API 通过率。",
-        "default": ""
-    },
-    "fanbox_data_source": {
-        "description": "Fanbox 数据源模式",
-        "type": "string",
-        "hint": "可选：auto(官方优先失败回退Nekohouse)、official(仅官方API)、nekohouse(仅Nekohouse归档)",
-        "default": "auto",
-        "options": [
-            "auto",
-            "official",
-            "nekohouse"
-        ]
-    },
-    "fanbox_api_proxy_host": {
-        "type": "string",
-        "title": "Fanbox API 反代服务器",
-        "description": "Fanbox 批量下载走自建 Cloudflare Workers 反代。格式：域名（如 example.com），无需 https://。留空直连 api.fanbox.cc。",
-        "hint": "带 Cookie 请求 post.info 被 Cloudflare 拦（403 HTML，多为机房 IP）时使用。与 pixiv-proxy 同模式自建 Worker，upstream 改为 api.fanbox.cc 即可。",
-        "default": ""
-    },
-    "fanbox_dl_impersonate": {
-        "type": "string",
-        "title": "Fanbox 下载 TLS 指纹伪装",
-        "description": "批量下载使用 curl_cffi 模拟指定浏览器指纹（如 edge101、chrome131）。留空走默认 aiohttp。",
-        "hint": "post.info 403 拦截页时的首选方案：填你浏览器同族指纹（Edge 用 edge101，Chrome 用 chrome131），必要时配上 fanbox_cf_clearance 与 fanbox_user_agent。需 pip install curl_cffi。",
-        "default": ""
-    },
-    "fanbox_dl_page_limit": {
-        "type": "int",
-        "title": "Fanbox 列表分页大小",
-        "description": "批量下载列表接口每页条数（上限 300）。",
-        "hint": "非必要不修改。默认 300，调低会增加请求次数。",
-        "default": 300
-    },
-    "fanbox_dl_max_429_retries": {
-        "type": "int",
-        "title": "Fanbox 429 重试次数",
-        "description": "触发限流（429）时的最大指数退避重试次数。",
-        "hint": "非必要不修改。默认 4，退避间隔 45s 起指数翻倍。",
-        "default": 4
-    },
-    "fanbox_dl_max_cf_consecutive": {
-        "type": "int",
-        "title": "Fanbox Cloudflare 连续拦截上限",
-        "description": "连续被 Cloudflare 拦截达到此次数后中止任务。",
-        "hint": "非必要不修改。默认 3。",
-        "default": 3
-    },
-    "fanbox_dl_max_retries": {
-        "type": "int",
-        "title": "Fanbox 文件下载重试次数",
-        "description": "单个文件下载失败的最大重试次数。",
-        "hint": "非必要不修改。默认 5。",
-        "default": 5
-    },
-    "fanbox_dl_concurrency": {
-        "type": "int",
-        "title": "Fanbox 下载并发数",
-        "description": "同一帖子内文件并行下载数。",
-        "hint": "非必要不修改。默认 4，调高易触发限流/风控。",
-        "default": 4
-    },
-    "fanbox_dl_prefetch_queue": {
-        "type": "int",
-        "title": "Fanbox 详情预取队列",
-        "description": "帖子详情预取流水线深度（限流请求与下载并行）。",
-        "hint": "非必要不修改。默认 4。",
-        "default": 4
-    },
-    "fanbox_dl_pack_size_mb": {
-        "type": "int",
-        "title": "Fanbox 打包单卷上限(MB)",
-        "description": "加密打包发送的单卷体积上限，超出自动分卷。",
-        "hint": "非必要不修改。默认 100（平台发送上限），调大可能导致发送失败。",
-        "default": 100
-    },
-    "fanbox_dl_send_limit_mb": {
-        "type": "int",
-        "title": "Fanbox 打包发送上限(MB)",
-        "description": "--pack 打包发送的总大小上限，源目录超过该值直接取消打包，防止误操作。填 0 不拦截。",
-        "hint": "非必要不修改。默认 1024（1GB）。大文件建议直接从返回的目录路径自取。",
-        "default": 1024
-    },
     "return_count": {
         "description": "每次搜索返回的图片数量",
         "type": "int",
@@ -132,7 +29,7 @@
     "filter_r18g_only": {
         "description": "额外过滤 R18G",
         "type": "bool",
-        "hint": "开启后会额外过滤 R18G 内容。在 r18_mode=过滤 R18 时生效。",
+        "hint": "开启后即使允许 R18 也会过滤 R18G。",
         "default": false
     },
     "ai_filter_mode": {
@@ -156,6 +53,13 @@
             "field_only",
             "tag_only"
         ]
+    },
+    "excluded_keywords": {
+        "description": "插画排除关键词",
+        "type": "list",
+        "item_type": "string",
+        "default": [],
+        "hint": "每项填写一个词。插画的原始标签或标签译名包含任一关键词时跳过该作品。"
     },
     "min_bookmarks": {
         "description": "最小书签数过滤阈值",
@@ -268,19 +172,19 @@
     "subscription_enabled": {
         "description": "是否启用订阅功能",
         "type": "bool",
-        "hint": "启用后，用户将能够订阅画师和标签，并接收更新推送。",
+        "hint": "关闭后暂停检查和订阅命令，保留各会话进度。",
         "default": true
     },
     "subscription_force_forward": {
-        "description": "订阅消息强制使用合并转发",
+        "description": "单张订阅图片优先合并转发",
         "type": "bool",
-        "hint": "设置为 true 时，订阅更新始终以合并转发消息发送，用于避免图片直接出现在群聊。",
+        "hint": "多张图片始终优先合并。合并内容不完整或平台明确拒绝合并消息时，可能直接发送图片。",
         "default": true
     },
     "subscription_max_pages": {
         "description": "订阅推送单作品最大页数",
         "type": "int",
-        "hint": "0 表示不限制；超过上限时只发送前 N 页并在消息中提示。",
+        "hint": "0 表示发送全部图片。设置上限后只推送每件作品的前 N 张，不影响画师作品列表翻页。",
         "default": 0,
         "min": 0,
         "max": 200
@@ -288,7 +192,7 @@
     "subscription_check_interval_minutes": {
         "description": "订阅更新检查间隔（分钟）",
         "type": "int",
-        "hint": "后台任务检查订阅更新的频率。建议不要设置得太频繁，以免给 Pixiv 服务器带来过大压力。",
+        "hint": "每隔 5 至 1440 分钟检查一次。未完成的查询或推送会在下轮重试。",
         "default": 30,
         "min": 5,
         "max": 1440
@@ -317,29 +221,5 @@
         "description": "用于替代 ByPassSniApi 的 API 反代服务器地址。格式：域名（如 example.com），无需 https://。留空则使用 ByPassSniApi 模式。",
         "hint": "当 ByPassSniApi 失效时可使用自建或公开的 Pixiv API 反代。需支持 app-api.pixiv.net 和 oauth.secure.pixiv.net 的代理。",
         "default": ""
-    },
-    "random_search_min_interval": {
-        "description": "随机搜索发送间隔最短时间（分钟）",
-        "type": "int",
-        "hint": "随机定时任务的最小间隔时间。单位：分钟。",
-        "default": 60,
-        "min": 1,
-        "max": 1440
-    },
-    "random_search_max_interval": {
-        "description": "随机搜索发送间隔最长时间（分钟）",
-        "type": "int",
-        "hint": "随机定时任务的最大间隔时间。单位：分钟。",
-        "default": 120,
-        "min": 1,
-        "max": 1440
-    },
-    "random_sent_illust_retention_days": {
-        "description": "随机搜索已发送作品保留天数,以避免重复发送",
-        "type": "int",
-        "hint": "已发送作品在数据库中保留的天数。单位：天。",
-        "default": 7,
-        "min": 1,
-        "max": 365
     }
 }
